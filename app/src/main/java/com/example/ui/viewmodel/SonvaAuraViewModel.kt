@@ -4,12 +4,14 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.aura.AuraCanvasRecommendation
+import com.example.data.aura.AuraDecisionSummary
 import com.example.data.aura.AuraEventEntity
 import com.example.data.aura.AuraFeedbackEntity
 import com.example.data.aura.AuraFeedbackOutcome
 import com.example.data.aura.AuraHabitStateEntity
 import com.example.data.aura.AuraPreferenceEngine
 import com.example.data.aura.AuraRepository
+import com.example.data.aura.AuraSessionEntity
 import com.example.data.aura.AuraSoundRecommendation
 import com.example.data.aura.AuraStatsSnapshot
 import com.example.data.aura.AuraSuggestion
@@ -23,6 +25,7 @@ import com.example.data.model.VisualizerStyle
 import com.example.data.pegel.PegelProfile
 import com.example.data.pegel.PegelSavedDevice
 import com.example.data.pegel.PegelStoredSnapshot
+import com.example.data.pegel.SonvaPegelRepository
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.playback.EchoAdaptivePrefs
 import com.example.playback.MediaEngineHolder
@@ -44,6 +47,8 @@ private data class AuraDomainContext(
   val visualizerStyle: VisualizerStyle = VisualizerStyle.LED_MATRIX,
   val canvasSettings: CanvasSettings = CanvasSettings(),
   val verseFontScale: Int? = null,
+  val activeTrack: AudioTrack? = null,
+  val activeRoute: String? = null,
 )
 
 /**
@@ -51,12 +56,21 @@ private data class AuraDomainContext(
  * statistics, evolving taste anchors, behavioral shifts, and explicit-consent recommendations.
  * Never silently mutates audio DSP, playback queue, or user settings.
  */
-class SonvaAuraViewModel(application: Application) : AndroidViewModel(application) {
+class SonvaAuraViewModel internal constructor(
+  application: Application,
+  private val auraRepo: AuraRepository,
+  private val prefs: UserPreferencesRepository,
+  private val pegelRepo: SonvaPegelRepository,
+) : AndroidViewModel(application) {
+
+  constructor(application: Application) : this(
+    application = application,
+    auraRepo = AuraRepository.getInstance(application.applicationContext),
+    prefs = UserPreferencesRepository.getInstance(application.applicationContext),
+    pegelRepo = MediaEngineHolder.ensurePegelRepository(application.applicationContext),
+  )
 
   private val ctx = application.applicationContext
-  private val auraRepo = AuraRepository.getInstance(ctx)
-  private val prefs = UserPreferencesRepository.getInstance(ctx)
-  private val pegelRepo = MediaEngineHolder.ensurePegelRepository(ctx)
 
   private val _libraryTracks = MutableStateFlow<List<AudioTrack>>(emptyList())
   private val _domainContext = MutableStateFlow(AuraDomainContext())
@@ -73,19 +87,45 @@ class SonvaAuraViewModel(application: Application) : AndroidViewModel(applicatio
     prefs.favoriteIdsFlow,
     _libraryTracks,
     auraRepo.habitStatesFlow,
-  ) { events, sessions, favs, tracks, habits ->
+    auraRepo.firstUseTimestampMsFlow,
+    _domainContext,
+    MediaEngineHolder.activeOutputDevice,
+    auraRepo.recentFeedbackFlow,
+  ) { values ->
+    @Suppress("UNCHECKED_CAST")
+    val events = values[0] as List<AuraEventEntity>
+    @Suppress("UNCHECKED_CAST")
+    val sessions = values[1] as List<AuraSessionEntity>
+    @Suppress("UNCHECKED_CAST")
+    val favs = values[2] as Set<String>
+    @Suppress("UNCHECKED_CAST")
+    val tracks = values[3] as List<AudioTrack>
+    @Suppress("UNCHECKED_CAST")
+    val habits = values[4] as List<AuraHabitStateEntity>
+    val firstUseMs = values[5] as Long?
+    val domCtx = values[6] as AuraDomainContext
+    val activeDevice = values[7] as OutputDevice?
+    @Suppress("UNCHECKED_CAST")
+    val feedback = values[8] as List<AuraFeedbackEntity>
+
     auraRepo.computeStats(
       events = events,
       sessions = sessions,
       favoriteIds = favs,
       allTracks = tracks,
       habitStates = habits,
+      firstUseTimestampMs = firstUseMs,
+      activeDevice = activeDevice,
+      activeTrack = domCtx.activeTrack,
+      activeRoute = domCtx.activeRoute,
+      hiddenVideoIds = domCtx.hiddenVideoIds,
+      feedback = feedback,
     )
   }
     .flowOn(Dispatchers.Default)
     .stateIn(viewModelScope, SharingStarted.Eagerly, AuraStatsSnapshot())
 
-  val suggestions: StateFlow<List<AuraSuggestion>> = combine(
+  val decisionSummary: StateFlow<AuraDecisionSummary> = combine(
     auraRepo.recentEventsFlow,
     prefs.favoriteIdsFlow,
     _libraryTracks,
@@ -96,6 +136,8 @@ class SonvaAuraViewModel(application: Application) : AndroidViewModel(applicatio
     dismissedSuggestionKeys,
     learningEnabled,
     auraRepo.recentFeedbackFlow,
+    auraRepo.firstUseTimestampMsFlow,
+    _domainContext,
   ) { values ->
     @Suppress("UNCHECKED_CAST")
     val events = values[0] as List<AuraEventEntity>
@@ -114,8 +156,10 @@ class SonvaAuraViewModel(application: Application) : AndroidViewModel(applicatio
     val enabled = values[8] as Boolean
     @Suppress("UNCHECKED_CAST")
     val feedback = values[9] as List<AuraFeedbackEntity>
+    val firstUseMs = values[10] as Long?
+    val domCtx = values[11] as AuraDomainContext
 
-    AuraPreferenceEngine.generateSuggestions(
+    AuraPreferenceEngine.evaluateDecision(
       events = events,
       favoriteIds = favs,
       allTracks = tracks,
@@ -126,10 +170,26 @@ class SonvaAuraViewModel(application: Application) : AndroidViewModel(applicatio
       dismissedKeys = dismissed,
       learningEnabled = enabled,
       feedback = feedback,
+      firstUseTimestampMs = firstUseMs,
+      activeTrack = domCtx.activeTrack,
+      activeRoute = domCtx.activeRoute,
+      visibleVideos = domCtx.visibleVideos,
+      hiddenVideoIds = domCtx.hiddenVideoIds,
+      currentSoundState = snap.working,
+      currentVisualizerStyle = domCtx.visualizerStyle,
+      currentCanvasSettings = domCtx.canvasSettings,
+      currentVerseFontScale = domCtx.verseFontScale,
     )
   }
     .flowOn(Dispatchers.Default)
-    .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    .stateIn(viewModelScope, SharingStarted.Eagerly, AuraDecisionSummary())
+
+  val suggestions: StateFlow<List<AuraSuggestion>> = combine(
+    decisionSummary,
+    learningEnabled,
+  ) { decision, enabled ->
+    if (enabled) decision.suggestions else emptyList()
+  }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
   val unifiedInsights: StateFlow<AuraUnifiedInsights> = combine(
     auraRepo.recentEventsFlow,
@@ -141,6 +201,9 @@ class SonvaAuraViewModel(application: Application) : AndroidViewModel(applicatio
     pegelRepo.snapshotFlow,
     dismissedSuggestionKeys,
     learningEnabled,
+    auraRepo.recentFeedbackFlow,
+    auraRepo.firstUseTimestampMsFlow,
+    _libraryTracks,
   ) { values ->
     @Suppress("UNCHECKED_CAST")
     val events = values[0] as List<AuraEventEntity>
@@ -155,6 +218,11 @@ class SonvaAuraViewModel(application: Application) : AndroidViewModel(applicatio
     @Suppress("UNCHECKED_CAST")
     val dismissed = values[7] as Set<String>
     val enabled = values[8] as Boolean
+    @Suppress("UNCHECKED_CAST")
+    val feedback = values[9] as List<AuraFeedbackEntity>
+    val firstUseMs = values[10] as Long?
+    @Suppress("UNCHECKED_CAST")
+    val tracks = values[11] as List<AudioTrack>
 
     AuraPreferenceEngine.synthesizeUnifiedInsights(
       events = events,
@@ -171,6 +239,11 @@ class SonvaAuraViewModel(application: Application) : AndroidViewModel(applicatio
       currentVerseFontScale = domCtx.verseFontScale,
       dismissedKeys = dismissed,
       learningEnabled = enabled,
+      feedback = feedback,
+      firstUseTimestampMs = firstUseMs,
+      activeTrack = domCtx.activeTrack,
+      activeRoute = domCtx.activeRoute,
+      allTracks = tracks,
     )
   }
     .flowOn(Dispatchers.Default)
@@ -216,13 +289,23 @@ class SonvaAuraViewModel(application: Application) : AndroidViewModel(applicatio
     }
   }
 
+  fun updatePlaybackContext(activeTrack: AudioTrack?, activeRoute: String?) {
+    val cur = _domainContext.value
+    if (cur.activeTrack?.id != activeTrack?.id || cur.activeRoute != activeRoute) {
+      _domainContext.value = cur.copy(
+        activeTrack = activeTrack,
+        activeRoute = activeRoute,
+      )
+    }
+  }
+
   fun setLearningEnabled(enabled: Boolean) {
     viewModelScope.launch {
       auraRepo.setLearningEnabled(enabled)
     }
   }
 
-  fun dismissSuggestion(key: String, kind: String = "SUGGESTION") {
+  fun dismissSuggestion(key: String, kind: String) {
     viewModelScope.launch {
       auraRepo.dismissSuggestion(key, kind)
     }
@@ -256,7 +339,8 @@ class SonvaAuraViewModel(application: Application) : AndroidViewModel(applicatio
     }
     when (suggestion.kind) {
       AuraSuggestionKind.CONTEXTUAL_TIME_MIX,
-      AuraSuggestionKind.EMERGING_TASTE_MIX -> {
+      AuraSuggestionKind.EMERGING_TASTE_MIX,
+      AuraSuggestionKind.CONTROLLED_DISCOVERY -> {
         val byId = _libraryTracks.value.associateBy { it.id }
         val queueTracks = suggestion.targetTrackIds.mapNotNull { byId[it] }
         if (queueTracks.isNotEmpty()) {

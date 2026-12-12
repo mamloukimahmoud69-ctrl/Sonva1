@@ -5,10 +5,12 @@ import com.example.data.model.CanvasFrequencyTilt
 import com.example.data.model.CanvasRefreshRateMode
 import com.example.data.model.CanvasSmoothingPreset
 import com.example.data.model.VisualizerStyle
+import com.example.playback.device.OutputDevice
 import com.example.playback.events.PauseOrigin
 import com.example.playback.events.TransitionReason
 import com.example.playback.pegel.ReverbRoom
 import java.util.Calendar
+import java.util.Locale
 import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -20,8 +22,15 @@ import kotlin.math.roundToInt
 object AuraTimeAnalyzer {
 
   const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
+  const val EXPLORATION_WINDOW_MS = 24L * 60L * 60L * 1000L
+  const val EXPLORATION_EVIDENCE_WEIGHT = 0.25f
+  const val MAX_EXPLORATION_CONTEXT_BONUS = 0.75f
+  const val DELIBERATE_CHANGE_COOLDOWN_MS = 48L * 60L * 60L * 1000L
+  const val SESSION_GAP_MS = 15L * 60L * 1000L
+  const val MIN_EMERGING_DISTINCT_SESSIONS = 2
   const val HALF_LIFE_DAYS = 14.0
   const val HALF_LIFE_MS = HALF_LIFE_DAYS * 24.0 * 60.0 * 60.0 * 1000.0
+  private const val DOMAIN_STYLE_HALF_LIFE_MS = 3.0 * 24.0 * 60.0 * 60.0 * 1000.0
 
   fun bucketForHour(hourOfDay: Int): AuraTimeBucket {
     val h = ((hourOfDay % 24) + 24) % 24
@@ -46,6 +55,49 @@ object AuraTimeAnalyzer {
     return Triple(hour, day, stdWeekend)
   }
 
+  fun isInExplorationPhase(firstUseTimestampMs: Long?, nowMs: Long): Boolean {
+    return firstUseTimestampMs != null &&
+      firstUseTimestampMs > 0L &&
+      nowMs < firstUseTimestampMs + EXPLORATION_WINDOW_MS
+  }
+
+  fun explorationEndMs(firstUseTimestampMs: Long?): Long? {
+    return firstUseTimestampMs?.takeIf { it > 0L }?.let { it + EXPLORATION_WINDOW_MS }
+  }
+
+  fun isInitialExplorationEvent(eventTimestampMs: Long, explorationEndMs: Long?): Boolean {
+    return explorationEndMs != null && eventTimestampMs < explorationEndMs
+  }
+
+  fun countDistinctSessions(
+    timestamps: List<Long>,
+    sessionGapMs: Long = SESSION_GAP_MS,
+  ): Int {
+    if (timestamps.isEmpty()) return 0
+    val sorted = timestamps.sorted()
+    var sessions = 1
+    var prev = sorted[0]
+    for (i in 1 until sorted.size) {
+      val ts = sorted[i]
+      if (ts - prev > sessionGapMs) {
+        sessions++
+      }
+      prev = ts
+    }
+    return sessions
+  }
+
+  fun countDistinctDays(timestamps: List<Long>): Int {
+    if (timestamps.isEmpty()) return 0
+    val cal = Calendar.getInstance()
+    val days = HashSet<Long>()
+    timestamps.forEach { ts ->
+      cal.timeInMillis = ts
+      days.add(cal.get(Calendar.YEAR) * 1000L + cal.get(Calendar.DAY_OF_YEAR))
+    }
+    return days.size
+  }
+
   /**
    * Exponential recency decay in [0.25f, 1.0f]: fresh events weigh full 1.0, older events decay gracefully
    * rather than disappearing abruptly.
@@ -57,6 +109,39 @@ object AuraTimeAnalyzer {
     return decayed.coerceIn(0.25f, 1.0f)
   }
 
+  fun eventEvidenceWeight(
+    eventTimestampMs: Long,
+    effectiveNow: Long,
+    explorationEndMs: Long?,
+  ): Float {
+    val base = recencyWeight(eventTimestampMs, effectiveNow)
+    return if (isInitialExplorationEvent(eventTimestampMs, explorationEndMs)) {
+      base * EXPLORATION_EVIDENCE_WEIGHT
+    } else {
+      base
+    }
+  }
+
+  private fun domainStyleRecencyWeight(
+    eventTimestampMs: Long,
+    effectiveNow: Long,
+    explorationEndMs: Long?,
+  ): Float {
+    val ageMs = (effectiveNow - eventTimestampMs).coerceAtLeast(0L)
+    val base = exp(-ageMs.toDouble() / DOMAIN_STYLE_HALF_LIFE_MS).toFloat().coerceIn(0.15f, 1.0f)
+    return if (isInitialExplorationEvent(eventTimestampMs, explorationEndMs)) {
+      base * EXPLORATION_EVIDENCE_WEIGHT
+    } else {
+      base
+    }
+  }
+
+  private fun isUnknownArtist(name: String): Boolean {
+    return name.isBlank() ||
+      name.equals("Unknown", ignoreCase = true) ||
+      name.equals("<unknown>", ignoreCase = true)
+  }
+
   fun analyzeStats(
     events: List<AuraEventEntity>,
     sessions: List<AuraSessionEntity>,
@@ -64,13 +149,39 @@ object AuraTimeAnalyzer {
     allTracks: List<AudioTrack> = emptyList(),
     habitStates: List<AuraHabitStateEntity> = emptyList(),
     nowMs: Long = System.currentTimeMillis(),
+    firstUseTimestampMs: Long? = null,
+    activeDevice: OutputDevice? = null,
+    activeTrack: AudioTrack? = null,
+    activeRoute: String? = null,
+    hiddenVideoIds: Set<String> = emptySet(),
+    feedback: List<AuraFeedbackEntity> = emptyList(),
   ): AuraStatsSnapshot {
+    val explorationEnd = explorationEndMs(firstUseTimestampMs)
     if (events.isEmpty() && sessions.isEmpty() && habitStates.isEmpty()) {
-      return AuraStatsSnapshot()
+      return AuraStatsSnapshot(
+        isExplorationPhase = isInExplorationPhase(firstUseTimestampMs, nowMs),
+        explorationEndsAtMs = explorationEnd,
+      )
     }
 
+    val modelState = UnifiedBehavioralModel.build(
+      events = events,
+      sessions = sessions,
+      favoriteIds = favoriteIds,
+      allTracks = allTracks,
+      habitStates = habitStates,
+      activeDevice = activeDevice,
+      activeTrack = activeTrack,
+      activeRoute = activeRoute,
+      hiddenVideoIds = hiddenVideoIds,
+      nowMs = nowMs,
+      firstUseTimestampMs = firstUseTimestampMs,
+    )
+
     val trackEvents = events.filter { it.eventType == AuraEventTypes.TRACK_SESSION }
-    val videoEvents = events.filter { it.eventType == AuraEventTypes.VIDEO_SESSION }
+    val videoEvents = events.filter {
+      it.eventType == AuraEventTypes.VIDEO_SESSION && it.mediaId !in hiddenVideoIds
+    }
     val screenEvents = events.filter { it.eventType == AuraEventTypes.SCREEN_VISIT }
     val soundEvents = events.filter { it.eventType == AuraEventTypes.SOUND_ADJUSTED || it.eventType == AuraEventTypes.PROFILE_APPLIED }
     val deviceEvents = events.filter { it.eventType == AuraEventTypes.DEVICE_CHANGED }
@@ -92,14 +203,6 @@ object AuraTimeAnalyzer {
     var skippedTracks = 0
     var replayTracks = 0
 
-    data class ArtistAccum(
-      var completes: Int = 0,
-      var listenedMs: Long = 0L,
-      var skips: Int = 0,
-      var recentWeighted: Float = 0f,
-      var olderWeighted: Float = 0f,
-    )
-
     data class TrackAccum(
       var title: String = "",
       var artist: String = "",
@@ -109,12 +212,11 @@ object AuraTimeAnalyzer {
       var listenedMs: Long = 0L,
     )
 
-    val artistMap = linkedMapOf<String, ArtistAccum>()
     val trackMap = linkedMapOf<String, TrackAccum>()
     val tracksById = allTracks.associateBy { it.id }
 
-    val latestEventTs = events.maxOfOrNull { it.timestampMs } ?: nowMs
-    val effectiveNow = maxOf(nowMs, latestEventTs)
+    val effectiveNow = modelState.effectiveNowMs
+    val inExploration = modelState.inExploration
     val recentCutoffMs = effectiveNow - SEVEN_DAYS_MS
 
     val recentBucketMs = mutableMapOf<AuraTimeBucket, Long>()
@@ -133,12 +235,17 @@ object AuraTimeAnalyzer {
       if (ev.isWeekend) weekendMs += listened else weekdayMs += listened
 
       val isRecent = ev.timestampMs >= recentCutoffMs
+      val isInitial = isInitialExplorationEvent(ev.timestampMs, explorationEnd)
       if (isRecent) {
         recentAudioMs += listened
-        recentBucketMs[bucket] = (recentBucketMs[bucket] ?: 0L) + listened
+        if (!isInitial) {
+          recentBucketMs[bucket] = (recentBucketMs[bucket] ?: 0L) + listened
+        }
       } else {
         olderAudioMs += listened
-        olderBucketMs[bucket] = (olderBucketMs[bucket] ?: 0L) + listened
+        if (!isInitial) {
+          olderBucketMs[bucket] = (olderBucketMs[bucket] ?: 0L) + listened
+        }
       }
 
       val isComplete = ev.reasonOrDetail == TransitionReason.COMPLETED.name || ev.completionRatio >= 0.85f
@@ -150,16 +257,6 @@ object AuraTimeAnalyzer {
       if (isReplay) replayTracks++
 
       val artistKey = ev.artist.trim().ifBlank { "Unknown" }
-      val aAcc = artistMap.getOrPut(artistKey) { ArtistAccum() }
-      aAcc.listenedMs += listened
-      val w = recencyWeight(ev.timestampMs, effectiveNow)
-      if (isComplete) {
-        aAcc.completes++
-        if (isRecent) aAcc.recentWeighted += w * (if (isReplay) 1.35f else 1f)
-        else aAcc.olderWeighted += w
-      }
-      if (isManualSkip) aAcc.skips++
-
       if (ev.mediaId.isNotBlank()) {
         val metaTrack = tracksById[ev.mediaId]
         val tAcc = trackMap.getOrPut(ev.mediaId) {
@@ -189,7 +286,10 @@ object AuraTimeAnalyzer {
     videoEvents.forEach { ev ->
       val watched = ev.listenedMs.coerceAtLeast(0L)
       totalVideoMs += watched
-      if (ev.timestampMs >= recentCutoffMs) recentVideoMs += watched else olderVideoMs += watched
+      val isInitial = isInitialExplorationEvent(ev.timestampMs, explorationEnd)
+      if (!isInitial) {
+        if (ev.timestampMs >= recentCutoffMs) recentVideoMs += watched else olderVideoMs += watched
+      }
 
       if (ev.mediaId.isNotBlank()) {
         val vAcc = videoMap.getOrPut(ev.mediaId) {
@@ -242,14 +342,14 @@ object AuraTimeAnalyzer {
     val peakEntry = bucketMs.maxByOrNull { it.value }
     val peakBucket = peakEntry?.takeIf { it.value > 0L }?.key
 
-    val topArtists = artistMap.entries
-      .filter { it.value.completes > 0 || it.value.listenedMs >= 30_000L }
-      .map { (artist, acc) ->
+    val topArtists = modelState.artistProfiles.values
+      .filter { it.completes > 0 || it.listenedMs >= 30_000L }
+      .map { profile ->
         AuraArtistStat(
-          artist = artist,
-          completedPlays = acc.completes,
-          totalMinutes = (acc.listenedMs / 60_000.0).roundToInt(),
-          skipCount = acc.skips,
+          artist = profile.artist,
+          completedPlays = profile.completes,
+          totalMinutes = (profile.listenedMs / 60_000.0).roundToInt(),
+          skipCount = profile.skips,
         )
       }
       .sortedWith(
@@ -259,70 +359,114 @@ object AuraTimeAnalyzer {
       )
       .take(5)
 
-    // Long-term anchors vs Emerging interests
-    val habitArtistAnchors = habitStates
-      .filter { it.domain == "artist" && it.longTermScore >= 3f }
-      .sortedByDescending { it.longTermScore }
-      .map { it.habitKey }
-
-    val longTermArtists = (
-      habitArtistAnchors + artistMap.entries
-        .filter { (_, acc) -> acc.completes >= 3 || acc.olderWeighted >= 2f }
-        .sortedByDescending { it.value.olderWeighted + it.value.completes }
-        .map { it.key }
-      ).distinct()
-      .filterNot { it.equals("Unknown", ignoreCase = true) || it.equals("<unknown>", ignoreCase = true) }
-      .take(4)
-
-    val emergingArtists = artistMap.entries
-      .filter { (name, acc) ->
-        !name.equals("Unknown", ignoreCase = true) &&
-          !name.equals("<unknown>", ignoreCase = true) &&
-          acc.recentWeighted >= 1.8f &&
-          acc.recentWeighted > (acc.olderWeighted * 1.4f + 0.5f)
-      }
-      .sortedByDescending { it.value.recentWeighted }
-      .map { it.key }
-      .take(3)
-
-    // Detect behavioral shifts cleanly
+    val artistTasteStages = modelState.artistProfiles.mapValues { it.value.stage }
+    val longTermArtists: List<String>
+    val recurringHabitArtists: List<String>
+    val emergingArtists: List<String>
     val shifts = mutableListOf<AuraBehavioralShift>()
-    val recentPeak = recentBucketMs.maxByOrNull { it.value }?.takeIf { it.value >= 120_000L }?.key
-    val olderPeak = olderBucketMs.maxByOrNull { it.value }?.takeIf { it.value >= 120_000L }?.key
-    if (recentPeak != null && olderPeak != null && recentPeak != olderPeak) {
-      shifts += AuraBehavioralShift(
-        key = "shift_time_${olderPeak.name}_to_${recentPeak.name}",
-        type = AuraShiftType.TIME_WINDOW_SHIFT,
-        fromLabel = olderPeak.name,
-        toLabel = recentPeak.name,
-        confidencePercent = 76,
-      )
-    }
-    val topEmerging = emergingArtists.firstOrNull()
-    val topLongTerm = longTermArtists.firstOrNull()
-    if (topEmerging != null && topLongTerm != null && !topEmerging.equals(topLongTerm, ignoreCase = true)) {
-      shifts += AuraBehavioralShift(
-        key = "shift_artist_${topEmerging.lowercase()}",
-        type = AuraShiftType.ARTIST_SHIFT,
-        fromLabel = topLongTerm,
-        toLabel = topEmerging,
-        confidencePercent = 74,
-      )
-    }
-    if (recentVideoMs > recentAudioMs && recentVideoMs >= 300_000L && olderAudioMs > olderVideoMs) {
-      shifts += AuraBehavioralShift(
-        key = "shift_media_video",
-        type = AuraShiftType.MEDIA_BALANCE_SHIFT,
-        fromLabel = "AUDIO",
-        toLabel = "VIDEO",
-        confidencePercent = 72,
-      )
+
+    if (inExploration) {
+      longTermArtists = emptyList()
+      recurringHabitArtists = emptyList()
+      emergingArtists = emptyList()
+    } else {
+      val postConfirmedArtists = if (explorationEnd == null) {
+        null
+      } else {
+        modelState.artistProfiles.values
+          .filter { profile ->
+            profile.postCompletes >= 2 &&
+              (profile.distinctPostSessions >= 2 || profile.distinctPostDays >= 2)
+          }
+          .map { it.artist.lowercase(Locale.US) }
+          .toSet()
+      }
+
+      val habitArtistAnchors = habitStates
+        .filter { state ->
+          state.domain == "artist" &&
+            state.longTermScore >= 3f &&
+            (postConfirmedArtists == null || state.habitKey.lowercase(Locale.US) in postConfirmedArtists)
+        }
+        .sortedByDescending { it.longTermScore }
+        .map { it.habitKey }
+
+      longTermArtists = (
+        habitArtistAnchors + modelState.artistProfiles.values
+          .filter { profile ->
+            profile.stage == AuraTasteStage.STABLE_PREFERENCE ||
+              profile.stage == AuraTasteStage.RECURRING_HABIT ||
+              (
+                if (explorationEnd == null) {
+                  profile.completes >= 3 || profile.olderWeighted >= 2f
+                } else {
+                  profile.postCompletes >= 2 &&
+                    (profile.distinctPostSessions >= 2 || profile.distinctPostDays >= 2) &&
+                    (profile.postCompletes >= 3 || profile.olderWeighted >= 2f)
+                }
+                )
+          }
+          .sortedByDescending { it.olderWeighted + it.completes + it.engagementDepthScore }
+          .map { it.artist }
+        ).distinct()
+        .filterNot { isUnknownArtist(it) }
+        .take(4)
+
+      recurringHabitArtists = modelState.artistProfiles.values
+        .filter {
+          it.stage == AuraTasteStage.RECURRING_HABIT || it.stage == AuraTasteStage.STABLE_PREFERENCE
+        }
+        .sortedByDescending { it.engagementDepthScore + it.completes }
+        .map { it.artist }
+        .take(4)
+
+      emergingArtists = modelState.artistProfiles.values
+        .filter { it.stage == AuraTasteStage.EMERGING_REPEATED }
+        .sortedByDescending { it.recentWeighted }
+        .map { it.artist }
+        .take(3)
+
+      val recentPeak = recentBucketMs.maxByOrNull { it.value }?.takeIf { it.value >= 120_000L }?.key
+      val olderPeak = olderBucketMs.maxByOrNull { it.value }?.takeIf { it.value >= 120_000L }?.key
+      if (recentPeak != null && olderPeak != null && recentPeak != olderPeak) {
+        shifts += AuraBehavioralShift(
+          key = "shift_time_${olderPeak.name}_to_${recentPeak.name}",
+          type = AuraShiftType.TIME_WINDOW_SHIFT,
+          fromLabel = olderPeak.name,
+          toLabel = recentPeak.name,
+          confidencePercent = 76,
+        )
+      }
+      val topEmerging = emergingArtists.firstOrNull()
+      val topLongTerm = longTermArtists.firstOrNull()
+      if (topEmerging != null && topLongTerm != null && !topEmerging.equals(topLongTerm, ignoreCase = true)) {
+        shifts += AuraBehavioralShift(
+          key = "shift_artist_${topEmerging.lowercase(Locale.US)}",
+          type = AuraShiftType.ARTIST_SHIFT,
+          fromLabel = topLongTerm,
+          toLabel = topEmerging,
+          confidencePercent = 74,
+        )
+      }
+      if (recentVideoMs > recentAudioMs && recentVideoMs >= 300_000L && olderAudioMs > olderVideoMs) {
+        shifts += AuraBehavioralShift(
+          key = "shift_media_video",
+          type = AuraShiftType.MEDIA_BALANCE_SHIFT,
+          fromLabel = "AUDIO",
+          toLabel = "VIDEO",
+          confidencePercent = 72,
+        )
+      }
     }
 
     val topTracks = trackMap.entries
       .mapNotNull { (id, acc) ->
         val favBoost = if (id in favoriteIds) 2.5f else 0f
-        val score = acc.completes * 2f + acc.replays * 1.5f + favBoost - acc.skips * 1.25f
+        val score = if (inExploration) {
+          favBoost
+        } else {
+          acc.completes * 2f + acc.replays * 1.5f + favBoost - acc.skips * 1.25f
+        }
         if (acc.completes == 0 && id !in favoriteIds && acc.listenedMs < 30_000L) {
           null
         } else {
@@ -361,14 +505,29 @@ object AuraTimeAnalyzer {
         )
       }
 
-    val soundInsight = synthesizeSoundInsight(soundEvents, deviceEvents)
-    val canvasInsight = synthesizeCanvasInsight(canvasEvents)
-    val verseInsight = synthesizeVerseInsight(verseEvents)
+    val soundInsight = if (inExploration) null else synthesizeSoundInsight(soundEvents, deviceEvents, effectiveNow, explorationEnd)
+    val canvasInsight = if (inExploration) null else synthesizeCanvasInsight(canvasEvents, effectiveNow, explorationEnd)
+    val verseInsight = if (inExploration) null else synthesizeVerseInsight(verseEvents, effectiveNow, explorationEnd)
     val echoAdaptivity = synthesizeEchoAdaptivity(echoEvents)
+
+    val predictions = if (inExploration) {
+      emptyList()
+    } else {
+      AuraPredictiveEngine.predict(
+        modelState = modelState,
+        events = events,
+        favoriteIds = favoriteIds,
+        allTracks = allTracks,
+        hiddenVideoIds = hiddenVideoIds,
+        echoAdaptivity = echoAdaptivity,
+      )
+    }
 
     val evidenceTotal = trackEvents.size + videoEvents.size + soundEvents.size + canvasEvents.size + verseEvents.size
     val overallConfidence = if (evidenceTotal == 0) {
       0
+    } else if (inExploration) {
+      (20 + min(evidenceTotal * 2, 20)).coerceIn(20, 40)
     } else {
       (42 + min(evidenceTotal * 3, 53)).coerceIn(42, 95)
     }
@@ -397,21 +556,38 @@ object AuraTimeAnalyzer {
       verseInsight = verseInsight,
       echoAdaptivity = echoAdaptivity,
       overallConfidencePercent = overallConfidence,
+      isExplorationPhase = inExploration,
+      explorationEndsAtMs = explorationEnd,
+      artistTasteStages = artistTasteStages,
+      recurringHabitArtists = recurringHabitArtists,
+      crossDomainLinks = modelState.crossDomainLinks,
+      predictions = predictions,
+      activeContext = modelState.activeContext,
+      restraintReason = if (inExploration) AuraRestraintReason.EXPLORATION_PHASE else AuraRestraintReason.NONE,
     )
   }
 
   private fun synthesizeSoundInsight(
     soundEvents: List<AuraEventEntity>,
     deviceEvents: List<AuraEventEntity>,
+    effectiveNow: Long,
+    explorationEndMs: Long?,
   ): AuraSoundPreferenceInsight? {
     val adjusted = soundEvents.filter { it.eventType == AuraEventTypes.SOUND_ADJUSTED }
     if (adjusted.isEmpty() && deviceEvents.isEmpty()) return null
 
+    if (explorationEndMs != null) {
+      val postCount = adjusted.count { !isInitialExplorationEvent(it.timestampMs, explorationEndMs) } +
+        deviceEvents.count { !isInitialExplorationEvent(it.timestampMs, explorationEndMs) }
+      if (postCount == 0) return null
+    }
+
     var bassSum = 0f
     var loudSum = 0f
     var virtSum = 0f
-    val reverbCounts = linkedMapOf<ReverbRoom, Int>()
-    val presetCounts = linkedMapOf<String, Int>()
+    var weightSum = 0f
+    val reverbWeights = linkedMapOf<ReverbRoom, Float>()
+    val presetWeights = linkedMapOf<String, Float>()
     var n = 0
 
     adjusted.forEach { ev ->
@@ -423,12 +599,14 @@ object AuraTimeAnalyzer {
         val loud = parts[2].toFloatOrNull() ?: 0f
         val virt = parts[3].toFloatOrNull() ?: 0f
         val reverb = runCatching { ReverbRoom.valueOf(parts[6]) }.getOrDefault(ReverbRoom.NONE)
-        bassSum += bass
-        loudSum += loud
-        virtSum += virt
-        reverbCounts[reverb] = (reverbCounts[reverb] ?: 0) + 1
+        val w = eventEvidenceWeight(ev.timestampMs, effectiveNow, explorationEndMs)
+        bassSum += bass * w
+        loudSum += loud * w
+        virtSum += virt * w
+        weightSum += w
+        reverbWeights[reverb] = (reverbWeights[reverb] ?: 0f) + w
         if (preset != null) {
-          presetCounts[preset] = (presetCounts[preset] ?: 0) + 1
+          presetWeights[preset] = (presetWeights[preset] ?: 0f) + w
         }
         n++
       }
@@ -444,11 +622,11 @@ object AuraTimeAnalyzer {
 
     if (n == 0 && topDeviceLabel == null) return null
 
-    val avgBass = if (n > 0) bassSum / n else 0f
-    val avgLoud = if (n > 0) loudSum / n else 0f
-    val avgVirt = if (n > 0) virtSum / n else 0f
-    val domReverb = reverbCounts.maxByOrNull { it.value }?.key ?: ReverbRoom.NONE
-    val topPreset = presetCounts.maxByOrNull { it.value }?.key
+    val avgBass = if (weightSum > 0f) bassSum / weightSum else 0f
+    val avgLoud = if (weightSum > 0f) loudSum / weightSum else 0f
+    val avgVirt = if (weightSum > 0f) virtSum / weightSum else 0f
+    val domReverb = reverbWeights.maxByOrNull { it.value }?.key ?: ReverbRoom.NONE
+    val topPreset = presetWeights.maxByOrNull { it.value }?.key
     val confidence = (52 + min(n * 8 + deviceEvents.size * 4, 42)).coerceIn(52, 94)
 
     return AuraSoundPreferenceInsight(
@@ -463,14 +641,23 @@ object AuraTimeAnalyzer {
     )
   }
 
-  private fun synthesizeCanvasInsight(canvasEvents: List<AuraEventEntity>): AuraCanvasPreferenceInsight? {
+  private fun synthesizeCanvasInsight(
+    canvasEvents: List<AuraEventEntity>,
+    effectiveNow: Long,
+    explorationEndMs: Long?,
+  ): AuraCanvasPreferenceInsight? {
     if (canvasEvents.isEmpty()) return null
-    val styleCounts = linkedMapOf<VisualizerStyle, Int>()
-    val smoothCounts = linkedMapOf<CanvasSmoothingPreset, Int>()
-    val tiltCounts = linkedMapOf<CanvasFrequencyTilt, Int>()
-    val refreshCounts = linkedMapOf<CanvasRefreshRateMode, Int>()
+    val sorted = canvasEvents.sortedBy { it.timestampMs }
+    if (explorationEndMs != null && sorted.none { !isInitialExplorationEvent(it.timestampMs, explorationEndMs) }) {
+      return null
+    }
 
-    canvasEvents.forEach { ev ->
+    val styleWeights = linkedMapOf<VisualizerStyle, Float>()
+    val smoothWeights = linkedMapOf<CanvasSmoothingPreset, Float>()
+    val tiltWeights = linkedMapOf<CanvasFrequencyTilt, Float>()
+    val refreshWeights = linkedMapOf<CanvasRefreshRateMode, Float>()
+
+    sorted.forEach { ev ->
       // Packed format: "style|smoothing|tilt|sensitivity|refresh|trigger"
       val parts = ev.reasonOrDetail.split('|')
       if (parts.size >= 5) {
@@ -478,31 +665,74 @@ object AuraTimeAnalyzer {
         val smooth = CanvasSmoothingPreset.fromWireName(parts[1])
         val tilt = CanvasFrequencyTilt.fromWireName(parts[2])
         val refresh = CanvasRefreshRateMode.fromWireName(parts[4])
-        styleCounts[style] = (styleCounts[style] ?: 0) + 1
-        smoothCounts[smooth] = (smoothCounts[smooth] ?: 0) + 1
-        tiltCounts[tilt] = (tiltCounts[tilt] ?: 0) + 1
-        refreshCounts[refresh] = (refreshCounts[refresh] ?: 0) + 1
+        val w = domainStyleRecencyWeight(ev.timestampMs, effectiveNow, explorationEndMs)
+        styleWeights[style] = (styleWeights[style] ?: 0f) + w
+        smoothWeights[smooth] = (smoothWeights[smooth] ?: 0f) + w
+        tiltWeights[tilt] = (tiltWeights[tilt] ?: 0f) + w
+        refreshWeights[refresh] = (refreshWeights[refresh] ?: 0f) + w
       }
     }
-    if (styleCounts.isEmpty()) return null
+    if (styleWeights.isEmpty()) return null
+
+    // Respect deliberate recent user change if within cooldown and no subsequent override exists
+    val latest = sorted.lastOrNull()
+    val latestParts = latest?.reasonOrDetail?.split('|').orEmpty()
+    val latestAgeMs = latest?.let { effectiveNow - it.timestampMs } ?: Long.MAX_VALUE
+    val latestTrigger = latestParts.getOrNull(5).orEmpty()
+    val recentDeliberate = latestParts.size >= 5 &&
+      latestAgeMs in 0L until DELIBERATE_CHANGE_COOLDOWN_MS &&
+      (latestTrigger == "style_picker" || latestTrigger == "preset_change" || latestTrigger == "style")
+
+    val preferredStyle = if (recentDeliberate) {
+      VisualizerStyle.fromWireName(latestParts[0])
+    } else {
+      styleWeights.maxByOrNull { it.value }?.key ?: VisualizerStyle.LED_MATRIX
+    }
+    val preferredSmoothing = if (recentDeliberate) {
+      CanvasSmoothingPreset.fromWireName(latestParts[1])
+    } else {
+      smoothWeights.maxByOrNull { it.value }?.key ?: CanvasSmoothingPreset.BALANCED
+    }
+    val preferredTilt = if (recentDeliberate) {
+      CanvasFrequencyTilt.fromWireName(latestParts[2])
+    } else {
+      tiltWeights.maxByOrNull { it.value }?.key ?: CanvasFrequencyTilt.NEUTRAL
+    }
+    val preferredRefresh = if (recentDeliberate) {
+      CanvasRefreshRateMode.fromWireName(latestParts[4])
+    } else {
+      refreshWeights.maxByOrNull { it.value }?.key ?: CanvasRefreshRateMode.STANDARD_60HZ
+    }
+
     return AuraCanvasPreferenceInsight(
-      preferredStyle = styleCounts.maxByOrNull { it.value }?.key ?: VisualizerStyle.LED_MATRIX,
-      preferredRefreshMode = refreshCounts.maxByOrNull { it.value }?.key ?: CanvasRefreshRateMode.STANDARD_60HZ,
-      preferredSmoothing = smoothCounts.maxByOrNull { it.value }?.key ?: CanvasSmoothingPreset.BALANCED,
-      preferredTilt = tiltCounts.maxByOrNull { it.value }?.key ?: CanvasFrequencyTilt.NEUTRAL,
+      preferredStyle = preferredStyle,
+      preferredRefreshMode = preferredRefresh,
+      preferredSmoothing = preferredSmoothing,
+      preferredTilt = preferredTilt,
       sampleCount = canvasEvents.size,
       confidencePercent = (55 + min(canvasEvents.size * 9, 39)).coerceIn(55, 94),
     )
   }
 
-  private fun synthesizeVerseInsight(verseEvents: List<AuraEventEntity>): AuraVersePreferenceInsight? {
+  private fun synthesizeVerseInsight(
+    verseEvents: List<AuraEventEntity>,
+    effectiveNow: Long,
+    explorationEndMs: Long?,
+  ): AuraVersePreferenceInsight? {
     if (verseEvents.isEmpty()) return null
+    val sorted = verseEvents.sortedBy { it.timestampMs }
+    if (explorationEndMs != null && sorted.none { !isInitialExplorationEvent(it.timestampMs, explorationEndMs) }) {
+      return null
+    }
+
     var openCount = 0
     var syncCount = 0
     var translateSearchCount = 0
-    val fontCounts = linkedMapOf<Int, Int>()
+    val fontWeights = linkedMapOf<Int, Float>()
+    var latestFontScale: Int? = null
+    var latestFontTs = 0L
 
-    verseEvents.forEach { ev ->
+    sorted.forEach { ev ->
       // Packed format: "action|fontScaleLevel|syncOffsetMs"
       val parts = ev.reasonOrDetail.split('|')
       val action = parts.getOrNull(0).orEmpty()
@@ -512,14 +742,24 @@ object AuraTimeAnalyzer {
         "sync_offset" -> syncCount++
         "font_scale" -> {
           if (fontScale != null && fontScale in 0..2) {
-            fontCounts[fontScale] = (fontCounts[fontScale] ?: 0) + 1
+            val w = domainStyleRecencyWeight(ev.timestampMs, effectiveNow, explorationEndMs)
+            fontWeights[fontScale] = (fontWeights[fontScale] ?: 0f) + w
+            latestFontScale = fontScale
+            latestFontTs = ev.timestampMs
           }
         }
         "translate", "search_external" -> translateSearchCount++
       }
     }
 
-    val bestFont = fontCounts.maxByOrNull { it.value }?.key ?: 1
+    val recentDeliberateFont = latestFontScale != null &&
+      (effectiveNow - latestFontTs) in 0L until DELIBERATE_CHANGE_COOLDOWN_MS
+
+    val bestFont = if (recentDeliberateFont) {
+      latestFontScale!!
+    } else {
+      fontWeights.maxByOrNull { it.value }?.key ?: 1
+    }
     return AuraVersePreferenceInsight(
       preferredFontScaleLevel = bestFont,
       lyricsOpenCount = openCount,

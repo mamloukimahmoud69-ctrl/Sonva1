@@ -119,6 +119,9 @@ interface AuraEventDao {
   @Query("SELECT COUNT(*) FROM aura_events")
   suspend fun count(): Int
 
+  @Query("SELECT MIN(timestampMs) FROM aura_events")
+  suspend fun earliestTimestamp(): Long?
+
   @Query(
     """
     DELETE FROM aura_events WHERE id NOT IN (

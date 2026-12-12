@@ -272,6 +272,7 @@ object UserPrefKeys {
 
   val AURA_LEARNING_ENABLED = booleanPreferencesKey("aura_learning_enabled_v1")
   val AURA_DISMISSED_SUGGESTIONS = stringPreferencesKey("aura_dismissed_suggestions_v1")
+  val AURA_FIRST_USE_TIMESTAMP_MS = longPreferencesKey("aura_first_use_timestamp_ms_v1")
 
   val FAVORITE_IDS = stringSetPreferencesKey("fav_ids")
   val LEGACY_MEDIA_FAVS_MIGRATED = booleanPreferencesKey("legacy_media_favs_migrated_v1")

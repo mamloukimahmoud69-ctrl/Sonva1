@@ -166,7 +166,7 @@ fun MusicLibraryScreen(
   onAddTracksToPlaylist: ((String, List<String>) -> Unit)? = null,
   auraSuggestions: List<AuraSuggestion> = emptyList(),
   onAcceptAuraSuggestion: (AuraSuggestion) -> Unit = {},
-  onDismissAuraSuggestion: (String) -> Unit = {},
+  onDismissAuraSuggestion: (String, String) -> Unit = { _, _ -> },
   onOpenAuraProfile: () -> Unit = {},
   lyricsAvailableIds: Set<String> = emptySet(),
 ) {

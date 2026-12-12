@@ -318,6 +318,10 @@ class UserPreferencesRepository private constructor(
     decodeJsonStringList(prefs[UserPrefKeys.AURA_DISMISSED_SUGGESTIONS]).toSet()
   }
 
+  val auraFirstUseTimestampMsFlow: Flow<Long?> = safeData.map { prefs ->
+    prefs[UserPrefKeys.AURA_FIRST_USE_TIMESTAMP_MS]?.takeIf { it > 0L }
+  }.distinctUntilChanged()
+
   val notificationSettingsFlow: Flow<NotificationSettings> = safeData.map { prefs ->
     NotificationSettings(
       enabled = prefs[UserPrefKeys.NEW_SONG_NOTIF_ENABLED] ?: true,
@@ -1025,9 +1029,23 @@ class UserPreferencesRepository private constructor(
     }
   }
 
+  suspend fun ensureAuraFirstUseTimestamp(candidateMs: Long): Long {
+    var resolved = candidateMs.coerceAtLeast(1L)
+    dataStore.edit { prefs ->
+      val existing = prefs[UserPrefKeys.AURA_FIRST_USE_TIMESTAMP_MS]
+      if (existing != null && existing > 0L) {
+        resolved = existing
+      } else {
+        prefs[UserPrefKeys.AURA_FIRST_USE_TIMESTAMP_MS] = resolved
+      }
+    }
+    return resolved
+  }
+
   suspend fun clearAuraPreferences() {
     dataStore.edit { prefs ->
       prefs.remove(UserPrefKeys.AURA_DISMISSED_SUGGESTIONS)
+      prefs.remove(UserPrefKeys.AURA_FIRST_USE_TIMESTAMP_MS)
     }
   }
 

@@ -89,7 +89,7 @@ fun AuraProfileScreen(
   onConsumeFeedbackKey: () -> Unit = {},
   onSetLearningEnabled: (Boolean) -> Unit,
   onAcceptSuggestion: (AuraSuggestion) -> Unit,
-  onDismissSuggestion: (String) -> Unit,
+  onDismissSuggestion: (String, String) -> Unit,
   onClearAllData: () -> Unit,
   onBack: () -> Unit,
 ) {
@@ -243,7 +243,7 @@ fun AuraProfileScreen(
               accent = accent,
               strings = strings,
               onAccept = { onAcceptSuggestion(suggestion) },
-              onDismiss = { onDismissSuggestion(suggestion.key) },
+              onDismiss = { onDismissSuggestion(suggestion.key, suggestion.kind.name) },
             )
           }
         }
@@ -604,6 +604,13 @@ fun AuraProfileScreen(
                   color = palette.textSecondary,
                 )
               }
+              stats.predictions.take(2).forEach { pred ->
+                Text(
+                  text = "${strings.auraPredictiveHintLabel}: ${pred.label} — ${pred.reasonSummary} (${pred.confidencePercent}%)",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = accent,
+                )
+              }
             }
           }
         }
@@ -611,6 +618,7 @@ fun AuraProfileScreen(
         // Cross-App Behavioral Habits Card (Video, App Navigation, Resonance, Canvas, Verse, Echo)
         val hasCrossAppData = stats.topVideos.isNotEmpty() ||
           stats.topFeatures.isNotEmpty() ||
+          stats.crossDomainLinks.isNotEmpty() ||
           stats.soundInsight != null ||
           stats.canvasInsight != null ||
           stats.verseInsight != null ||
@@ -709,6 +717,17 @@ fun AuraProfileScreen(
                   color = palette.textSecondary,
                 )
               }
+              if (stats.crossDomainLinks.isNotEmpty()) {
+                Text(
+                  text = "${strings.auraCrossLinksLabel}: ${
+                    stats.crossDomainLinks.take(2).joinToString(" • ") {
+                      "${it.sourceKey} → ${it.targetLabel}"
+                    }
+                  }",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = palette.textPrimary,
+                )
+              }
             }
           }
         }
@@ -769,7 +788,7 @@ fun AuraProfileScreen(
 internal fun AuraPlaylistSuggestionStrip(
   suggestions: List<AuraSuggestion>,
   onAcceptSuggestion: (AuraSuggestion) -> Unit,
-  onDismissSuggestion: (String) -> Unit,
+  onDismissSuggestion: (String, String) -> Unit,
   onOpenAuraProfile: () -> Unit,
 ) {
   if (suggestions.isEmpty()) return
@@ -805,7 +824,7 @@ internal fun AuraPlaylistSuggestionStrip(
         accent = accent,
         strings = strings,
         onAccept = { onAcceptSuggestion(suggestion) },
-        onDismiss = { onDismissSuggestion(suggestion.key) },
+        onDismiss = { onDismissSuggestion(suggestion.key, suggestion.kind.name) },
       )
     }
   }
@@ -854,6 +873,19 @@ private fun AuraSuggestionCard(
       Tuple4(
         String.format(strings.auraEmergingMixTitleFmt, label),
         String.format(strings.auraEmergingMixReasonFmt, suggestion.evidenceCount, suggestion.confidencePercent),
+        strings.auraPlayMixBtn,
+        Icons.Rounded.AutoAwesome,
+      )
+    }
+    AuraSuggestionKind.CONTROLLED_DISCOVERY -> {
+      val label = suggestion.targetArtist?.takeIf { it.isNotBlank() }
+        ?: timeBucketLabel(suggestion.timeBucket ?: AuraTimeBucket.EVENING, strings)
+      val reasonText = suggestion.contextReason?.let {
+        "$it (${suggestion.confidencePercent}%)"
+      } ?: String.format(strings.auraDiscoveryMixReasonFmt, suggestion.evidenceCount, suggestion.confidencePercent)
+      Tuple4(
+        String.format(strings.auraDiscoveryMixTitleFmt, label),
+        reasonText,
         strings.auraPlayMixBtn,
         Icons.Rounded.AutoAwesome,
       )

@@ -28,6 +28,91 @@ enum class AuraShiftType {
   SOUND_STYLE_SHIFT,
 }
 
+enum class AuraTasteStage {
+  EXPLORATION,
+  TEMPORARY_ACTIVITY,
+  RECENT_INTEREST,
+  EMERGING_REPEATED,
+  RECURRING_HABIT,
+  STABLE_PREFERENCE,
+}
+
+enum class AuraSessionMomentum {
+  IDLE,
+  STEADY,
+  HIGH_ENGAGEMENT,
+  SKIP_FATIGUE,
+}
+
+enum class AuraPredictionKind {
+  NEXT_SOUND_NEED,
+  FLOW_RECOVERY_NEED,
+  DISCOVERY_OPPORTUNITY,
+  CROSS_APP_CONTINUITY,
+  RISING_TASTE_TRAJECTORY,
+}
+
+enum class AuraRestraintReason {
+  NONE,
+  LEARNING_DISABLED,
+  EXPLORATION_PHASE,
+  FEEDBACK_FATIGUE,
+  RECENT_DISMISSAL_COOLDOWN,
+  RECENT_ACTION_SATISFIED,
+  INSUFFICIENT_CONFIDENCE,
+  DELIBERATE_USER_OVERRIDE,
+}
+
+@Immutable
+data class AuraContextualProfile(
+  val timeBucket: AuraTimeBucket = AuraTimeBucket.EVENING,
+  val isWeekend: Boolean = false,
+  val activeDeviceKey: String? = null,
+  val activeDeviceLabel: String? = null,
+  val activeTrackId: String? = null,
+  val activeArtist: String? = null,
+  val activeRoute: String? = null,
+  val recentSessionMomentum: AuraSessionMomentum = AuraSessionMomentum.IDLE,
+  val recentSkipStreak: Int = 0,
+  val recentCompleteStreak: Int = 0,
+)
+
+@Immutable
+data class AuraCrossDomainLink(
+  val key: String,
+  val sourceDomain: String,
+  val sourceKey: String,
+  val targetDomain: String,
+  val targetKey: String,
+  val targetLabel: String,
+  val coOccurrenceCount: Int,
+  val distinctSessions: Int,
+  val strength: Float,
+  val confidencePercent: Int,
+)
+
+@Immutable
+data class AuraPrediction(
+  val key: String,
+  val kind: AuraPredictionKind,
+  val targetId: String,
+  val label: String,
+  val reasonSummary: String,
+  val contextualBasis: String,
+  val evidenceSessions: Int,
+  val confidencePercent: Int,
+)
+
+@Immutable
+data class AuraDiscoveryCandidate(
+  val trackId: String,
+  val artist: String,
+  val title: String,
+  val bridgeReason: String,
+  val noveltyScore: Float,
+  val relevanceScore: Float,
+)
+
 @Immutable
 data class AuraArtistStat(
   val artist: String,
@@ -154,6 +239,14 @@ data class AuraStatsSnapshot(
   val verseInsight: AuraVersePreferenceInsight? = null,
   val echoAdaptivity: AuraEchoAdaptivity = AuraEchoAdaptivity(),
   val overallConfidencePercent: Int = 0,
+  val isExplorationPhase: Boolean = false,
+  val explorationEndsAtMs: Long? = null,
+  val artistTasteStages: Map<String, AuraTasteStage> = emptyMap(),
+  val recurringHabitArtists: List<String> = emptyList(),
+  val crossDomainLinks: List<AuraCrossDomainLink> = emptyList(),
+  val predictions: List<AuraPrediction> = emptyList(),
+  val activeContext: AuraContextualProfile? = null,
+  val restraintReason: AuraRestraintReason = AuraRestraintReason.NONE,
 )
 
 enum class AuraSuggestionKind {
@@ -161,6 +254,7 @@ enum class AuraSuggestionKind {
   SOUND_PROFILE_MATCH,
   ARTIST_FOCUS,
   EMERGING_TASTE_MIX,
+  CONTROLLED_DISCOVERY,
 }
 
 @Immutable
@@ -176,6 +270,18 @@ data class AuraSuggestion(
   val evidenceCount: Int = 0,
   val confidencePercent: Int = 0,
   val isEmergingSignal: Boolean = false,
+  val isDiscovery: Boolean = false,
+  val contextReason: String? = null,
+)
+
+@Immutable
+data class AuraDecisionSummary(
+  val suggestions: List<AuraSuggestion> = emptyList(),
+  val restraintReason: AuraRestraintReason = AuraRestraintReason.NONE,
+  val suppressedCount: Int = 0,
+  val fatigueScore: Float = 0f,
+  val activeContext: AuraContextualProfile = AuraContextualProfile(),
+  val predictions: List<AuraPrediction> = emptyList(),
 )
 
 enum class AuraQuickDestination {
@@ -245,4 +351,8 @@ data class AuraUnifiedInsights(
   val canvasRecommendation: AuraCanvasRecommendation? = null,
   val verseRecommendation: AuraVerseRecommendation? = null,
   val echoAdaptivity: AuraEchoAdaptivity = AuraEchoAdaptivity(),
+  val predictions: List<AuraPrediction> = emptyList(),
+  val crossDomainLinks: List<AuraCrossDomainLink> = emptyList(),
+  val restraintReason: AuraRestraintReason = AuraRestraintReason.NONE,
+  val activeContext: AuraContextualProfile? = null,
 )

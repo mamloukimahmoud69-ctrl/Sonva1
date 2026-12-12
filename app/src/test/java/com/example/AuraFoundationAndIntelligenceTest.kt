@@ -216,7 +216,7 @@ class AuraFoundationAndIntelligenceTest {
 
     // Resetting data wipes Room tables & dismissed keys completely
     repo.setLearningEnabled(true)
-    repo.dismissSuggestion("time_mix_EVENING")
+    repo.dismissSuggestion("time_mix_EVENING", AuraSuggestionKind.CONTEXTUAL_TIME_MIX.name)
     assertTrue(prefs.dismissedAuraSuggestionKeysFlow.first().contains("time_mix_EVENING"))
 
     repo.clearAllAuraData()
@@ -399,7 +399,7 @@ class AuraFoundationAndIntelligenceTest {
           suggestions = suggestions,
           onSetLearningEnabled = { learningEnabled = it },
           onAcceptSuggestion = { acceptedKey = it.key },
-          onDismissSuggestion = { key -> suggestions = suggestions.filterNot { it.key == key } },
+          onDismissSuggestion = { key, _ -> suggestions = suggestions.filterNot { it.key == key } },
           onClearAllData = {
             stats = AuraStatsSnapshot()
             suggestions = emptyList()

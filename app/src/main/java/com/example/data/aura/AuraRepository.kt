@@ -3,6 +3,7 @@ package com.example.data.aura
 import android.content.Context
 import com.example.data.model.AudioTrack
 import com.example.data.preferences.UserPreferencesRepository
+import com.example.playback.device.OutputDevice
 import com.example.playback.events.PauseOrigin
 import com.example.playback.events.SonvaDomainEvent
 import com.example.playback.events.SonvaEventBus
@@ -60,6 +61,7 @@ class AuraRepository internal constructor(
 
   val learningEnabledFlow: Flow<Boolean> = prefs.auraLearningEnabledFlow.distinctUntilChanged()
   val dismissedSuggestionKeysFlow: Flow<Set<String>> = prefs.dismissedAuraSuggestionKeysFlow
+  val firstUseTimestampMsFlow: Flow<Long?> = prefs.auraFirstUseTimestampMsFlow
 
   val recentEventsFlow: Flow<List<AuraEventEntity>> = db.eventDao().observeRecent(AuraDatabase.MAX_EVENTS)
   val recentSessionsFlow: Flow<List<AuraSessionEntity>> = db.sessionDao().observeRecent(AuraDatabase.MAX_SESSIONS)
@@ -71,13 +73,15 @@ class AuraRepository internal constructor(
     recentSessionsFlow,
     prefs.favoriteIdsFlow,
     habitStatesFlow,
-  ) { events, sessions, favs, habits ->
+    firstUseTimestampMsFlow,
+  ) { events, sessions, favs, habits, firstUseMs ->
     AuraTimeAnalyzer.analyzeStats(
       events = events,
       sessions = sessions,
       favoriteIds = favs,
       allTracks = emptyList(),
       habitStates = habits,
+      firstUseTimestampMs = firstUseMs,
     )
   }.stateIn(scope, SharingStarted.WhileSubscribed(5_000L), AuraStatsSnapshot())
 
@@ -86,11 +90,34 @@ class AuraRepository internal constructor(
       if (collectorJob?.isActive == true) return
       _isCollecting.value = true
       collectorJob = scope.launch {
+        ensureExplorationStarted()
         SonvaEventBus.events.collect { event ->
           handleIncomingEvent(event)
         }
       }
     }
+  }
+
+  suspend fun ensureExplorationStarted(candidateMs: Long = System.currentTimeMillis()): Long? {
+    val enabled = runCatching { prefs.auraLearningEnabledFlow.first() }.getOrDefault(true)
+    if (!enabled) return null
+    return writeLock.withLock {
+      val stillEnabled = runCatching { prefs.auraLearningEnabledFlow.first() }.getOrDefault(true)
+      if (!stillEnabled) return@withLock null
+      ensureExplorationStartedLocked(candidateMs)
+    }
+  }
+
+  private suspend fun ensureExplorationStartedLocked(candidateMs: Long): Long {
+    val existing = runCatching { prefs.auraFirstUseTimestampMsFlow.first() }.getOrNull()
+    if (existing != null && existing > 0L) return existing
+    val earliestEventTs = runCatching { db.eventDao().earliestTimestamp() }.getOrNull()
+    val anchor = if (earliestEventTs != null && earliestEventTs > 0L) {
+      minOf(candidateMs, earliestEventTs)
+    } else {
+      candidateMs
+    }
+    return prefs.ensureAuraFirstUseTimestamp(anchor)
   }
 
   suspend fun handleIncomingEvent(event: SonvaDomainEvent) {
@@ -101,6 +128,8 @@ class AuraRepository internal constructor(
       val stillEnabled = runCatching { prefs.auraLearningEnabledFlow.first() }.getOrDefault(true)
       if (!stillEnabled) return@withLock
 
+      val firstUseMs = ensureExplorationStartedLocked(event.timestampMs)
+      val inExploration = AuraTimeAnalyzer.isInExplorationPhase(firstUseMs, event.timestampMs)
       val (hour, dayOfWeek, isWeekend) = AuraTimeAnalyzer.timeFieldsFor(event.timestampMs)
 
       when (event) {
@@ -152,6 +181,7 @@ class AuraRepository internal constructor(
                 habitKey = event.artist.trim(),
                 deltaScore = delta,
                 nowMs = event.timestampMs,
+                isInExploration = inExploration,
               )
             }
           }
@@ -205,6 +235,17 @@ class AuraRepository internal constructor(
             )
           )
           db.eventDao().pruneOldest(AuraDatabase.MAX_EVENTS)
+          val deviceKey = event.outputDeviceKey.orEmpty().trim()
+          if (deviceKey.isNotBlank()) {
+            updateHabitAnchorLocked(
+              domain = "device_sound",
+              habitKey = "$deviceKey|profile_${event.profileId}",
+              deltaScore = 1.0f,
+              nowMs = event.timestampMs,
+              metadata = event.profileName.orEmpty(),
+              isInExploration = inExploration,
+            )
+          }
         }
 
         is SonvaDomainEvent.SoundEffectAdjusted -> {
@@ -238,6 +279,16 @@ class AuraRepository internal constructor(
             )
           )
           db.eventDao().pruneOldest(AuraDatabase.MAX_EVENTS)
+          if (event.deviceKey.isNotBlank()) {
+            updateHabitAnchorLocked(
+              domain = "device_sound",
+              habitKey = event.deviceKey,
+              deltaScore = 0.6f,
+              nowMs = event.timestampMs,
+              metadata = packed,
+              isInExploration = inExploration,
+            )
+          }
         }
 
         is SonvaDomainEvent.OutputDeviceChanged -> {
@@ -290,6 +341,7 @@ class AuraRepository internal constructor(
             deltaScore = if (event.completed || isRewatch) 1.2f else 0.5f,
             nowMs = event.timestampMs,
             metadata = event.title,
+            isInExploration = inExploration,
           )
         }
 
@@ -316,6 +368,16 @@ class AuraRepository internal constructor(
             )
           )
           db.eventDao().pruneOldest(AuraDatabase.MAX_EVENTS)
+          if (route in setOf("equalizer", "home_videos", "lyrics", "home_artists", "home_playlists")) {
+            updateHabitAnchorLocked(
+              domain = "context_nav",
+              habitKey = route,
+              deltaScore = 0.5f,
+              nowMs = event.timestampMs,
+              metadata = event.featureCategory,
+              isInExploration = inExploration,
+            )
+          }
         }
 
         is SonvaDomainEvent.CanvasPreferenceUpdated -> {
@@ -361,6 +423,16 @@ class AuraRepository internal constructor(
             )
           )
           db.eventDao().pruneOldest(AuraDatabase.MAX_EVENTS)
+          if (event.trackKey.isNotBlank() && event.action in setOf("opened", "sync_offset", "translate", "search_external")) {
+            updateHabitAnchorLocked(
+              domain = "verse_track",
+              habitKey = event.trackKey,
+              deltaScore = 0.7f,
+              nowMs = event.timestampMs,
+              metadata = event.action,
+              isInExploration = inExploration,
+            )
+          }
         }
 
         is SonvaDomainEvent.EchoNotificationInteraction -> {
@@ -415,14 +487,23 @@ class AuraRepository internal constructor(
     deltaScore: Float,
     nowMs: Long,
     metadata: String = "",
+    isInExploration: Boolean = false,
   ) {
+    val effectiveDelta = if (isInExploration) {
+      deltaScore * AuraTimeAnalyzer.EXPLORATION_EVIDENCE_WEIGHT
+    } else {
+      deltaScore
+    }
     val existing = db.habitStateDao().find(domain, habitKey)
     val updated = if (existing == null) {
+      val initialLong = effectiveDelta.coerceAtLeast(0f).let { score ->
+        if (isInExploration) score.coerceAtMost(1.5f) else score
+      }
       AuraHabitStateEntity(
         domain = domain,
         habitKey = habitKey,
-        longTermScore = deltaScore.coerceAtLeast(0f),
-        recentScore = deltaScore.coerceAtLeast(0f),
+        longTermScore = initialLong,
+        recentScore = effectiveDelta.coerceAtLeast(0f),
         sampleCount = 1,
         lastUpdatedMs = nowMs,
         metadata = metadata,
@@ -433,9 +514,12 @@ class AuraRepository internal constructor(
       } else {
         existing.recentScore
       }
+      val nextLong = (existing.longTermScore + effectiveDelta * 0.65f).coerceAtLeast(0f).let { score ->
+        if (isInExploration) score.coerceAtMost(1.5f) else score
+      }
       existing.copy(
-        longTermScore = (existing.longTermScore + deltaScore * 0.65f).coerceAtLeast(0f),
-        recentScore = (decayedRecent + deltaScore).coerceAtLeast(0f),
+        longTermScore = nextLong,
+        recentScore = (decayedRecent + effectiveDelta).coerceAtLeast(0f),
         sampleCount = existing.sampleCount + 1,
         lastUpdatedMs = nowMs,
         metadata = metadata.ifBlank { existing.metadata },
@@ -502,6 +586,9 @@ class AuraRepository internal constructor(
 
   suspend fun setLearningEnabled(enabled: Boolean) {
     prefs.setAuraLearningEnabled(enabled)
+    if (enabled) {
+      ensureExplorationStarted()
+    }
   }
 
   suspend fun dismissSuggestion(key: String, kind: String = "DOMAIN_HINT") {
@@ -531,7 +618,27 @@ class AuraRepository internal constructor(
     favoriteIds: Set<String>,
     allTracks: List<AudioTrack>,
     habitStates: List<AuraHabitStateEntity> = emptyList(),
-  ): AuraStatsSnapshot = AuraTimeAnalyzer.analyzeStats(events, sessions, favoriteIds, allTracks, habitStates)
+    firstUseTimestampMs: Long? = null,
+    activeDevice: OutputDevice? = null,
+    activeTrack: AudioTrack? = null,
+    activeRoute: String? = null,
+    hiddenVideoIds: Set<String> = emptySet(),
+    feedback: List<AuraFeedbackEntity> = emptyList(),
+    nowMs: Long = System.currentTimeMillis(),
+  ): AuraStatsSnapshot = AuraTimeAnalyzer.analyzeStats(
+    events = events,
+    sessions = sessions,
+    favoriteIds = favoriteIds,
+    allTracks = allTracks,
+    habitStates = habitStates,
+    nowMs = nowMs,
+    firstUseTimestampMs = firstUseTimestampMs,
+    activeDevice = activeDevice,
+    activeTrack = activeTrack,
+    activeRoute = activeRoute,
+    hiddenVideoIds = hiddenVideoIds,
+    feedback = feedback,
+  )
 
   companion object {
     const val MIN_PAUSE_RECORD_MS = 10_000L

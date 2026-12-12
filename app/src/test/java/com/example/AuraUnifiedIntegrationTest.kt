@@ -477,8 +477,8 @@ class AuraUnifiedIntegrationTest {
       AuraEventEntity(eventType = AuraEventTypes.TRACK_SESSION, mediaId = "a2", artist = "Anchor Artist", title = "Morning Song 2", reasonOrDetail = TransitionReason.COMPLETED.name, listenedMs = 180_000L, durationMs = 180_000L, completionRatio = 1.0f, timestampMs = olderTsMorning + 900_000L, hourOfDay = 9, dayOfWeek = 3, isWeekend = false),
       AuraEventEntity(eventType = AuraEventTypes.TRACK_SESSION, mediaId = "e1", artist = "Emerging Artist", title = "Night Song 1", reasonOrDetail = TransitionReason.COMPLETED.name, listenedMs = 180_000L, durationMs = 180_000L, completionRatio = 1.0f, timestampMs = recentTsEvening, hourOfDay = 20, dayOfWeek = 6, isWeekend = true),
       AuraEventEntity(eventType = AuraEventTypes.TRACK_SESSION, mediaId = "e2", artist = "Emerging Artist", title = "Night Song 2", reasonOrDetail = TransitionReason.COMPLETED.name, listenedMs = 180_000L, durationMs = 180_000L, completionRatio = 1.0f, timestampMs = recentTsEvening + 200_000L, hourOfDay = 20, dayOfWeek = 6, isWeekend = true),
-      AuraEventEntity(eventType = AuraEventTypes.TRACK_SESSION, mediaId = "e3", artist = "Emerging Artist", title = "Night Song 3", reasonOrDetail = TransitionReason.COMPLETED.name, listenedMs = 180_000L, durationMs = 180_000L, completionRatio = 1.0f, timestampMs = recentTsEvening + 400_000L, hourOfDay = 21, dayOfWeek = 6, isWeekend = true),
-      AuraEventEntity(eventType = AuraEventTypes.TRACK_SESSION, mediaId = "e1", artist = "Emerging Artist", title = "Night Song 1", reasonOrDetail = TransitionReason.COMPLETED.name, listenedMs = 180_000L, durationMs = 180_000L, completionRatio = 1.0f, timestampMs = recentTsEvening + 600_000L, hourOfDay = 21, dayOfWeek = 6, isWeekend = true, deviceKey = "REPLAY"),
+      AuraEventEntity(eventType = AuraEventTypes.TRACK_SESSION, mediaId = "e3", artist = "Emerging Artist", title = "Night Song 3", reasonOrDetail = TransitionReason.COMPLETED.name, listenedMs = 180_000L, durationMs = 180_000L, completionRatio = 1.0f, timestampMs = recentTsEvening + 1_200_000L, hourOfDay = 21, dayOfWeek = 6, isWeekend = true),
+      AuraEventEntity(eventType = AuraEventTypes.TRACK_SESSION, mediaId = "e1", artist = "Emerging Artist", title = "Night Song 1", reasonOrDetail = TransitionReason.COMPLETED.name, listenedMs = 180_000L, durationMs = 180_000L, completionRatio = 1.0f, timestampMs = recentTsEvening + 1_400_000L, hourOfDay = 21, dayOfWeek = 6, isWeekend = true, deviceKey = "REPLAY"),
     )
 
     val stats = AuraTimeAnalyzer.analyzeStats(events, emptyList(), emptySet(), allTracks, nowMs = recentTsEvening + 1_000_000L)
@@ -867,7 +867,7 @@ class AuraUnifiedIntegrationTest {
           suggestions = listOf(emerging),
           onSetLearningEnabled = {},
           onAcceptSuggestion = { acceptedKey = it.key },
-          onDismissSuggestion = {},
+          onDismissSuggestion = { _, _ -> },
           onClearAllData = {},
           onBack = {},
         )

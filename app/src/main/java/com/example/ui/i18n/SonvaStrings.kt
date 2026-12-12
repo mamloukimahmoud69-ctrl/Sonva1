@@ -410,6 +410,10 @@ data class SonvaStrings(
   val auraVideoRewatchReason: String get() = pro.auraVideoRewatchReason
   val auraVideoResumeReason: String get() = pro.auraVideoResumeReason
   val auraVerseTipFmt: String get() = pro.auraVerseTipFmt
+  val auraDiscoveryMixTitleFmt: String get() = pro.auraDiscoveryMixTitleFmt
+  val auraDiscoveryMixReasonFmt: String get() = pro.auraDiscoveryMixReasonFmt
+  val auraCrossLinksLabel: String get() = pro.auraCrossLinksLabel
+  val auraPredictiveHintLabel: String get() = pro.auraPredictiveHintLabel
   val notifAudioChannelName: String get() = pro.notifAudioChannelName
   val notifAudioChannelDesc: String get() = pro.notifAudioChannelDesc
   val notifAudioStandbyStatus: String get() = pro.notifAudioStandbyStatus
@@ -603,6 +607,10 @@ data class SonvaProStrings(
   val auraVideoRewatchReason: String,
   val auraVideoResumeReason: String,
   val auraVerseTipFmt: String,
+  val auraDiscoveryMixTitleFmt: String,
+  val auraDiscoveryMixReasonFmt: String,
+  val auraCrossLinksLabel: String,
+  val auraPredictiveHintLabel: String,
   val notifAudioChannelName: String,
   val notifAudioChannelDesc: String,
   val notifAudioStandbyStatus: String,
@@ -1029,6 +1037,10 @@ val ArabicSonvaStrings = SonvaStrings(
     auraVideoRewatchReason = "أعدت مشاهدته %d مرات (%d٪)",
     auraVideoResumeReason = "عودة متكررة • %d مشاهدة",
     auraVerseTipFmt = "أورا: تفضّل غالباً حجم الخط %s (%d٪)",
+    auraDiscoveryMixTitleFmt = "اكتشاف متوازن • %s",
+    auraDiscoveryMixReasonFmt = "مقاطع جديدة قريبة من ذوقك (%d أدلة • %d٪)",
+    auraCrossLinksLabel = "روابط السلوك",
+    auraPredictiveHintLabel = "استشراف أورا",
     notifAudioChannelName = "تشغيل الصوتيات",
     notifAudioChannelDesc = "عناصر تحكم تشغيل الصوتيات في الخلفية لـ سونفا",
     notifAudioStandbyStatus = "جاهز لتشغيل الصوتيات",
@@ -1456,6 +1468,10 @@ val EnglishSonvaStrings = SonvaStrings(
     auraVideoRewatchReason = "Rewatched %d times (%d%%)",
     auraVideoResumeReason = "Frequent return • %d views",
     auraVerseTipFmt = "Aura: You usually prefer %s lyrics size (%d%%)",
+    auraDiscoveryMixTitleFmt = "Guided Discovery • %s",
+    auraDiscoveryMixReasonFmt = "Fresh tracks bridged from your taste (%d signals • %d%%)",
+    auraCrossLinksLabel = "Cross-module links",
+    auraPredictiveHintLabel = "Anticipated need",
     notifAudioChannelName = "Audio Playback",
     notifAudioChannelDesc = "Controls for Sonva background audio playback",
     notifAudioStandbyStatus = "Ready for audio playback",
@@ -1884,6 +1900,10 @@ val FrenchSonvaStrings = SonvaStrings(
     auraVideoRewatchReason = "Revu %d fois (%d %%)",
     auraVideoResumeReason = "Retour fréquent • %d vues",
     auraVerseTipFmt = "Aura : taille de paroles %s préférée (%d %%)",
+    auraDiscoveryMixTitleFmt = "Découverte guidée • %s",
+    auraDiscoveryMixReasonFmt = "Nouveaux titres reliés à vos goûts (%d signaux • %d %%)",
+    auraCrossLinksLabel = "Liens multi-modules",
+    auraPredictiveHintLabel = "Besoin anticipé",
     notifAudioChannelName = "Lecture audio",
     notifAudioChannelDesc = "Contrôles de lecture audio en arrière-plan pour Sonva",
     notifAudioStandbyStatus = "Prêt pour la lecture audio",

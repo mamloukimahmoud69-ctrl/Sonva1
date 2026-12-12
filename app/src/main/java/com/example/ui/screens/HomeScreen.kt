@@ -151,7 +151,7 @@ fun HomeScreen(
   onResolveAmbiguousVideoMatch: (String, String) -> Unit = { _, _ -> },
   auraSuggestions: List<AuraSuggestion> = emptyList(),
   onAcceptAuraSuggestion: (AuraSuggestion) -> Unit = {},
-  onDismissAuraSuggestion: (String) -> Unit = {},
+  onDismissAuraSuggestion: (String, String) -> Unit = { _, _ -> },
   onOpenAuraProfile: () -> Unit = {},
   lyricsAvailableIds: Set<String> = emptySet(),
   auraHomeInsight: AuraHomeInsight? = null,
@@ -349,7 +349,7 @@ fun HomeScreen(
               )
             }
             IconButton(
-              onClick = { onDismissAuraSuggestion(topSug.key) },
+              onClick = { onDismissAuraSuggestion(topSug.key, topSug.kind.name) },
               modifier = Modifier
                 .size(40.dp)
                 .testTag("home_aura_top_dismiss_btn"),

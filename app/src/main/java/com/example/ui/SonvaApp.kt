@@ -327,9 +327,12 @@ fun SonvaApp(
     auraVm.updateCanvasContext(visualizerStyle, canvasSettings)
   }
 
-  LaunchedEffect(currentDest, isHiddenVaultRoute, isHiddenPlayerRoute) {
+  LaunchedEffect(currentDest, isHiddenVaultRoute, isHiddenPlayerRoute, playbackState.currentTrack?.id) {
     // Hidden Vault navigation is strictly excluded from Aura behavioral telemetry
-    if (isHiddenVaultRoute || isHiddenPlayerRoute) return@LaunchedEffect
+    if (isHiddenVaultRoute || isHiddenPlayerRoute) {
+      auraVm.updatePlaybackContext(playbackState.currentTrack, null)
+      return@LaunchedEffect
+    }
     val routeName = when {
       currentDest?.hasRoute<HomeRoute>() == true -> "home"
       currentDest?.hasRoute<ArtistDetailRoute>() == true -> "artist_detail"
@@ -344,6 +347,7 @@ fun SonvaApp(
       currentDest?.hasRoute<AuraRoute>() == true -> "aura"
       else -> null
     }
+    auraVm.updatePlaybackContext(playbackState.currentTrack, routeName)
     if (routeName != null) {
       SonvaEventBus.emit(SonvaDomainEvent.ScreenVisited(routeName))
     }
